@@ -246,6 +246,10 @@
   .set-vol.on{background:var(--accent); border-color:var(--accent); color:#fff;}
   .set-vol.on rt{color:#fff8;}
   .ask-title{text-align:center; font-weight:800; font-size:16px; margin:6px 0 10px;}
+  .ask-wrap{margin:4px 0 12px;}
+  .menu-item.sel{border-color:var(--accent); background:#FFF9EC;
+    background:color-mix(in srgb, var(--accent) 10%, #fff);}
+  .menu-item .mt .last{font-size:10px; color:var(--accent); font-weight:800;}
   body.quiz-play .stage{padding:2px 0 12px;}
   .hidden{display:none !important;}
 </style>
@@ -303,7 +307,10 @@
       <div class="study-title" id="studyTitle"></div>
       <div class="head-spacer"></div>
     </div>
-    <div class="deck-row" id="deckRow"></div>
+    <div class="ask-wrap hidden" id="deckAsk">
+      <div class="ask-title">どれを やる？</div>
+      <div class="menu-list" id="deckAskList"></div>
+    </div>
 
     <!-- 暗記カード -->
     <div class="panel hidden" id="cardPanel">
@@ -333,11 +340,7 @@
 
     <!-- クイズ -->
     <div class="panel hidden" id="quizPanel">
-      <div id="quizAsk">
-        <div class="ask-title">どれを やる？</div>
-        <div class="menu-list" id="quizAskList"></div>
-      </div>
-      <div id="quizMain" class="hidden">
+      <div id="quizMain">
       <div class="tool-row">
         <button class="tool-btn" id="quizRevBtn">🔁 ぎゃく<ruby>出題<rt>しゅつだい</rt></ruby></button>
         <button class="tool-btn hidden" id="weakBtn"></button>
@@ -761,18 +764,13 @@
   function openMode(which){
     mode=which;
     $('studyTitle').innerHTML=MODE_TITLES[which];
-    renderChips();
-    $('cardPanel').classList.toggle('hidden',mode!=="card");
-    $('quizPanel').classList.toggle('hidden',mode!=="quiz");
-    $('arrPanel').classList.toggle('hidden',mode!=="arr");
-    $('listenPanel').classList.toggle('hidden',mode!=="listen");
-    $('deckRow').classList.toggle('hidden', mode==="quiz");
-    bgmDucked=(mode==="listen"); syncBgmDuck();
+    document.body.classList.remove('quiz-play');
+    ['cardPanel','quizPanel','arrPanel','listenPanel'].forEach(function(id){ $(id).classList.add('hidden'); });
+    renderDeckAsk();
+    $('deckAsk').classList.remove('hidden');
+    bgmDucked=false; syncBgmDuck();
     showScreen('study');
-    if(mode==="card") startCards();
-    else if(mode==="quiz") showQuizAsk();
-    else if(mode==="arr") startArr();
-    else if(mode==="listen") initListen();
+    say("どれを やる？");
   }
   function gotoHome(){
     try{ if(window.speechSynthesis) speechSynthesis.cancel(); }catch(e){}
@@ -797,20 +795,27 @@
   $('changeChar').addEventListener('click',function(){ renderSelGrid(); showScreen('select'); });
 
   // ==================== デッキ切替 ====================
-  function renderChips(){
-    var row=$('deckRow'); row.innerHTML="";
+  function renderDeckAsk(){
+    var list=$('deckAskList'); list.innerHTML="";
     DECKS.forEach(function(d){
-      var b=document.createElement('button'); b.className="chip"+(d.key===deck.key?" on":"");
-      b.innerHTML=d.labelHtml+" <small>"+d.cards.length+"</small>";
-      b.addEventListener('click',function(){ selectDeck(d.key); });
-      row.appendChild(b);
+      var cur=(d.key===deck.key);
+      var b=document.createElement('button'); b.className="menu-item"+(cur?" sel":"");
+      b.innerHTML='<span class="mi">📚</span><span class="mt"><span>'+d.labelHtml+'</span><small>'+d.cards.length+'<ruby>語<rt>ご</rt></ruby>'+(cur?'　<span class="last">✓このまえ えらんだ</span>':'')+'</small></span>';
+      b.addEventListener('click',function(){ deck=d; save.deckKey=d.key; persist(); startMode(); });
+      list.appendChild(b);
     });
   }
-  function selectDeck(key){
-    if(deck.key===key) return;
-    deck=DECKS.filter(function(d){return d.key===key;})[0];
-    save.deckKey=key; persist();
-    openMode(mode);
+  function startMode(){
+    $('deckAsk').classList.add('hidden');
+    $('cardPanel').classList.toggle('hidden',mode!=="card");
+    $('quizPanel').classList.toggle('hidden',mode!=="quiz");
+    $('arrPanel').classList.toggle('hidden',mode!=="arr");
+    $('listenPanel').classList.toggle('hidden',mode!=="listen");
+    bgmDucked=(mode==="listen"); syncBgmDuck();
+    if(mode==="card") startCards();
+    else if(mode==="quiz"){ document.body.classList.add('quiz-play'); startQuiz(); }
+    else if(mode==="arr") startArr();
+    else if(mode==="listen") initListen();
   }
 
   // ==================== 暗記カード ====================
@@ -870,25 +875,6 @@
   });
 
   // ==================== クイズ ====================
-  function showQuizAsk(){
-    document.body.classList.remove('quiz-play');
-    $('quizAsk').classList.remove('hidden');
-    $('quizMain').classList.add('hidden');
-    var list=$('quizAskList'); list.innerHTML="";
-    DECKS.forEach(function(d){
-      var b=document.createElement('button'); b.className="menu-item";
-      b.innerHTML='<span class="mi">📚</span><span class="mt"><span>'+d.labelHtml+'</span><small>'+d.cards.length+'<ruby>語<rt>ご</rt></ruby></small></span>';
-      b.addEventListener('click',function(){
-        deck=d; save.deckKey=d.key; persist();
-        $('quizAsk').classList.add('hidden');
-        $('quizMain').classList.remove('hidden');
-        document.body.classList.add('quiz-play');
-        startQuiz();
-      });
-      list.appendChild(b);
-    });
-    say("どれを やる？");
-  }
   var qOrder=[], qPos=0, qScore=0, qCombo=0, qAnswered=false, qWrong=[], quizRev=false;
   function startQuiz(list){
     var idx = (list&&list.length) ? list.slice() : deck.cards.map(function(_,i){return i;});
