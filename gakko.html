@@ -344,6 +344,7 @@
   .plan-due.hot{color:#C1442A;}
   .plan-hint{font-size:11px; font-weight:700; color:var(--ink-soft); text-align:center; margin-top:6px;}
   .home-plan-sum{line-height:1.7;}
+  .buddy{touch-action:manipulation;}
   .buddy.morph{animation:morph 1s ease;}
   @keyframes morph{0%{transform:scale(1); filter:brightness(1)} 35%{transform:scale(.55) rotate(-8deg); filter:brightness(2.4)}
     60%{transform:scale(1.18); filter:brightness(1.6)} 100%{transform:scale(1); filter:brightness(1)}}
@@ -589,8 +590,7 @@
     <img class="human-pic" id="humanPic" alt="">
     <div class="human-msg" id="humanMsg"></div>
     <div class="human-btns">
-      <button class="btn ok" id="humanYes">これからも <ruby>変身<rt>へんしん</rt></ruby>する</button>
-      <button class="btn sub" id="humanNo">ミニキャラのままが いい</button>
+      <button class="btn ok" id="humanYes">わかった！</button>
     </div>
   </div>
 </div>
@@ -1732,9 +1732,14 @@
     var tr=bgmTracks();
     if(!tr.length || !save.bgmOn){ bgmStop(); updateBgmUI(); return; }
     var idx=Math.min(save.bgmIdx||0, tr.length-1);
+    if(bgmAudio && bgmAudio._src===tr[idx].src){
+      bgmAudio.volume=bgmVol();
+      if(!bgmDucked && bgmAudio.paused) bgmAudio.play().catch(function(){});
+      updateBgmUI(); return;
+    }
     bgmStop();
     try{
-      bgmAudio=new Audio(tr[idx].src);
+      bgmAudio=new Audio(tr[idx].src); bgmAudio._src=tr[idx].src;
       bgmAudio.loop=true; bgmAudio.volume=bgmVol();
       bgmAudio.onerror=function(){ toast("🔇 ここではBGMを鳴らせないみたい"); };
       if(!bgmDucked) bgmAudio.play().catch(function(){});
@@ -1799,29 +1804,38 @@
 
   // ==================== 変身（人の姿） ====================
   // save.humanDay = 変身した日。その日のあいだは 人の姿。save.humanMode = "off" なら変身しない。
-  function humanOn(){ return !!CH.human && save.humanMode!=="off" && save.humanDay===todayStr(); }
+  // 全問正解した日は「どっちにも なれる」。save.humanShow=false なら ミニキャラを出している。
+  // キャラごとに おぼえる：save.humanDays[キャラ]=全問正解した日、save.humanHide[キャラ]=true ならミニキャラを出している
+  function humanFree(){ return !!CH.human && save.humanMode!=="off" && (save.humanDays||{})[CH.id]===todayStr(); }
+  function humanOn(){ return humanFree() && !(save.humanHide||{})[CH.id]; }
   function baseImg(){ return humanOn() ? CH.human : CH.img; }
   function onPerfect(){
     if(!CH.human || save.humanMode==="off") return;
     var first=!save.humanAsked;
-    if(save.humanDay!==todayStr()){
-      save.humanDay=todayStr(); persist();
-      var bd=$('buddy'); bd.classList.remove('morph'); void bd.offsetWidth; bd.classList.add('morph');
-      toast("✨ "+CH.name+"が 人の姿に なった！");
+    save.humanDays=save.humanDays||{}; save.humanHide=save.humanHide||{};
+    if(save.humanDays[CH.id]!==todayStr()){
+      save.humanDays[CH.id]=todayStr(); save.humanHide[CH.id]=false; persist();
+      morphFx();
+      if(!first) toast("✨ 今日の "+CH.name+"は ミニキャラと 人の姿、どっちにも なれるよ（ホームで ダブルタップ）");
     }
     if(first){
       save.humanAsked=true; persist();
       setTimeout(function(){
         $('humanPic').src=CH.human;
-        $('humanMsg').innerHTML="全問正解で、"+esc(CH.name)+"が 人の姿に なったよ！<br>今日は このままの姿で いるよ。<br>これからも、全問正解したら 変身する？<small>あとで 右上の ⚙️ から いつでも 変えられるよ</small>";
+        $('humanMsg').innerHTML="全問正解で、"+esc(CH.name)+"が 人の姿に なったよ！<br>今日の "+esc(CH.name)+"は、ミニキャラと 人の姿、<br>どっちにも なれるよ〜。<br>ホームで キャラを ダブルタップすると 変わるよ。<small>変身が いらないときは、右上の ⚙️ で 止められるよ</small>";
         $('humanOverlay').classList.remove('hidden');
       }, 1500);
     }
   }
-  $('humanYes').addEventListener('click',function(){ save.humanMode="on"; persist(); $('humanOverlay').classList.add('hidden'); });
-  $('humanNo').addEventListener('click',function(){
-    save.humanMode="off"; persist(); $('buddy').src=baseImg(); $('humanOverlay').classList.add('hidden');
-    toast("ミニキャラのままに したよ（⚙️で 変えられるよ）");
+  function morphFx(){ var bd=$('buddy'); bd.classList.remove('morph'); void bd.offsetWidth; bd.classList.add('morph'); }
+  $('humanYes').addEventListener('click',function(){ $('humanOverlay').classList.add('hidden'); });
+  // ホームで キャラを ダブルタップ → ミニキャラ ⇄ 人の姿（全問正解した日だけ）
+  var buddyTapAt=0;
+  $('buddy').addEventListener('click',function(){
+    var now=Date.now(), dbl=(now-buddyTapAt<400); buddyTapAt=dbl?0:now;
+    if(!dbl || $('homeScreen').classList.contains('hidden') || !humanFree()) return;
+    save.humanHide=save.humanHide||{}; save.humanHide[CH.id]=!save.humanHide[CH.id]; persist();
+    clearTimeout(smileTimer); $('buddy').src=baseImg(); morphFx();
   });
 
   // ==================== タップ演出 ====================
@@ -1855,11 +1869,12 @@
   }
   // キャラえらび：1人1まいのカードを よこにならべて、指でスライドする
   // 説明文は CHARS の desc（なければ tag）を出す
-  // ならびは [さいごの子のコピー, 1人目, 2人目, …, さいごの子, 1人目のコピー]。
-  // コピーの上で止まったら、ほんものの場所へ そっと とびうつるので、ぐるぐる回って見える。
+  // 全員ぶんのカードを 3回くりかえして ならべる [全員][全員][全員]。いつも まんなかの組を見せる。
+  // 左か右の組まで行ったら、まんなかの同じ子へ そっと とびうつるので、ぐるぐる回って見える。
+  // （前はコピーが両はしに1まいずつしかなく、とびうつりが おくれると はしで 止まってしまった）
   var carIdx=0, carJumpT=null;
   function carN(){ return CHARS.length; }
-  function carReal(d){ var n=carN(); return ((d-1)%n+n)%n; }
+  function carReal(d){ var n=carN(); return ((d%n)+n)%n; }
   function carCard(c, real){
     var card=document.createElement('div'); card.className="car-slide"; card.dataset.real=real;
     card.style.setProperty('--c', c.accent);
@@ -1873,9 +1888,8 @@
   }
   function renderSelGrid(){
     var g=$('selGrid'), dots=$('carDots'), n=carN(); g.innerHTML=""; dots.innerHTML="";
-    g.appendChild(carCard(CHARS[n-1], n-1));
-    CHARS.forEach(function(c,i){ g.appendChild(carCard(c,i)); dots.appendChild(document.createElement('i')); });
-    g.appendChild(carCard(CHARS[0], 0));
+    for(var rep3=0; rep3<3; rep3++) CHARS.forEach(function(c,i){ g.appendChild(carCard(c,i)); });
+    CHARS.forEach(function(){ dots.appendChild(document.createElement('i')); });
     carMark(carIdx);
   }
   function carMark(i){
@@ -1904,10 +1918,12 @@
     carMark(carReal(d));
   }
   // コピーの上で止まっていたら、ほんものへ とびうつる
+  var carTouching=false;
   function carSettle(){
-    var g=$('selGrid'); if(g.classList.contains('drag')) return;
+    var g=$('selGrid'), n=carN(); if(g.classList.contains('drag') || carTouching) return;
     var d=carNearest();
-    if(d===0 || d===g.children.length-1) g.scrollLeft=carPos(carReal(d)+1);
+    // ずれている分は そのままにして 動かすので、見た目は 変わらない
+    if(d<n || d>=2*n) g.scrollLeft += carPos(n+carReal(d)) - carPos(d);
   }
   function carStep(dir){
     carSettle();
@@ -1916,14 +1932,19 @@
   // えらび画面を ひらいたとき：いまの相棒のカードから はじめる
   function carOpen(){
     var i=0; for(var k=0;k<CHARS.length;k++){ if(CHARS[k].id===save.charId) i=k; }
-    carGo(i+1, false);
+    carGo(carN()+i, false);
   }
   (function(){
     var g=$('selGrid'), downX=null, startLeft=0, moved=false;
     g.addEventListener('scroll',function(){
       if(!g.classList.contains('drag') || moved) carMark(carReal(carNearest()));
-      clearTimeout(carJumpT); carJumpT=setTimeout(carSettle, 160);
+      clearTimeout(carJumpT); carJumpT=setTimeout(carSettle, 120);
     });
+    g.addEventListener('scrollend', carSettle);
+    g.addEventListener('touchstart',function(){ carTouching=true; }, {passive:true});
+    var touchDone=function(){ carTouching=false; clearTimeout(carJumpT); carJumpT=setTimeout(carSettle, 120); };
+    g.addEventListener('touchend', touchDone, {passive:true});
+    g.addEventListener('touchcancel', touchDone, {passive:true});
     $('carPrev').addEventListener('click',function(){ carStep(-1); });
     $('carNext').addEventListener('click',function(){ carStep(1); });
     var carPicking=false;
