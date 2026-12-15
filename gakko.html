@@ -353,6 +353,12 @@
   .human-msg small{display:block; font-size:11px; color:var(--ink-soft); font-weight:700; margin-top:4px;}
   .human-btns{display:flex; flex-direction:column; gap:8px;}
   .car-img img.joy{animation:hop .55s ease;}
+  .car-track{display:block; overflow:hidden; position:relative; height:446px; padding:0; touch-action:pan-y;
+    scroll-snap-type:none; cursor:grab;}
+  .car-track.drag{cursor:grabbing;}
+  .car-slide{position:absolute; top:6px; left:9%; width:82%; height:430px; min-height:0; flex:none; transition:none;
+    will-change:transform, opacity;}
+  .car-slide.on{transform:none;}
 </style>
 </head>
 <body>
@@ -1806,6 +1812,9 @@
   // save.humanDay = 変身した日。その日のあいだは 人の姿。save.humanMode = "off" なら変身しない。
   // 全問正解した日は「どっちにも なれる」。save.humanShow=false なら ミニキャラを出している。
   // キャラごとに おぼえる：save.humanDays[キャラ]=全問正解した日、save.humanHide[キャラ]=true ならミニキャラを出している
+  // 前の版には「これからも変身する？」の質問があり、そこで「ミニキャラのまま」をえらぶと
+  // 変身もダブルタップも ずっと きかなくなっていた。質問は もう ないので、1回だけ 元にもどす。
+  if(!save.humanV2){ delete save.humanMode; delete save.humanDay; delete save.humanShow; save.humanV2=true; persist(); }
   function humanFree(){ return !!CH.human && save.humanMode!=="off" && (save.humanDays||{})[CH.id]===todayStr(); }
   function humanOn(){ return humanFree() && !(save.humanHide||{})[CH.id]; }
   function baseImg(){ return humanOn() ? CH.human : CH.img; }
@@ -1813,9 +1822,11 @@
     if(!CH.human || save.humanMode==="off") return;
     var first=!save.humanAsked;
     save.humanDays=save.humanDays||{}; save.humanHide=save.humanHide||{};
-    if(save.humanDays[CH.id]!==todayStr()){
-      save.humanDays[CH.id]=todayStr(); save.humanHide[CH.id]=false; persist();
-      morphFx();
+    // 全問正解のたびに、光って 人の姿になる（その日 2回目でも、ミニキャラに もどしていても）
+    var already=(save.humanDays[CH.id]===todayStr());
+    save.humanDays[CH.id]=todayStr(); save.humanHide[CH.id]=false; persist();
+    $('buddy').src=CH.human; morphFx();
+    if(!already){
       if(!first) toast("✨ 今日の "+CH.name+"は ミニキャラと 人の姿、どっちにも なれるよ（ホームで ダブルタップ）");
     }
     if(first){
@@ -1832,8 +1843,16 @@
   // ホームで キャラを ダブルタップ → ミニキャラ ⇄ 人の姿（全問正解した日だけ）
   var buddyTapAt=0;
   $('buddy').addEventListener('click',function(){
-    var now=Date.now(), dbl=(now-buddyTapAt<400); buddyTapAt=dbl?0:now;
-    if(!dbl || $('homeScreen').classList.contains('hidden') || !humanFree()) return;
+    var now=Date.now(), dbl=(now-buddyTapAt<550); buddyTapAt=dbl?0:now;
+    if(!dbl || $('homeScreen').classList.contains('hidden')) return;
+    if(!humanFree()){
+      // だまって 何もしないと こわれたように見えるので、理由を言う（変身を まだ見ていない人には ひみつ）
+      if(save.humanAsked && CH.human){
+        toast(save.humanMode==="off" ? "⚙️ の「全問正解したとき」が ミニキャラのまま に なっているよ"
+                                     : "今日 "+CH.name+"で 全問正解すると、人の姿に なれるよ");
+      }
+      return;
+    }
     save.humanHide=save.humanHide||{}; save.humanHide[CH.id]=!save.humanHide[CH.id]; persist();
     clearTimeout(smileTimer); $('buddy').src=baseImg(); morphFx();
   });
@@ -1869,82 +1888,67 @@
   }
   // キャラえらび：1人1まいのカードを よこにならべて、指でスライドする
   // 説明文は CHARS の desc（なければ tag）を出す
-  // 全員ぶんのカードを 3回くりかえして ならべる [全員][全員][全員]。いつも まんなかの組を見せる。
-  // 左か右の組まで行ったら、まんなかの同じ子へ そっと とびうつるので、ぐるぐる回って見える。
-  // （前はコピーが両はしに1まいずつしかなく、とびうつりが おくれると はしで 止まってしまった）
-  var carIdx=0, carJumpT=null;
+  var carIdx=0, carP=0, carTarget=0, carRaf=null, carStepPx=320;
   function carN(){ return CHARS.length; }
-  function carReal(d){ var n=carN(); return ((d%n)+n)%n; }
-  function carCard(c, real){
-    var card=document.createElement('div'); card.className="car-slide"; card.dataset.real=real;
-    card.style.setProperty('--c', c.accent);
-    var nm=document.createElement('div'); nm.className="car-name"; nm.innerHTML=c.ruby;
-    var ds=document.createElement('div'); ds.className="car-desc"; ds.innerHTML=c.desc||c.tag;
-    var bx=document.createElement('div'); bx.className="car-img";
-    var img=document.createElement('img'); img.src=c.img; img.alt=c.name; img.draggable=false;
-    bx.appendChild(img);
-    card.appendChild(nm); card.appendChild(ds); card.appendChild(bx);
-    return card;
-  }
+  function carMod(i){ var n=carN(); return ((i%n)+n)%n; }
   function renderSelGrid(){
-    var g=$('selGrid'), dots=$('carDots'), n=carN(); g.innerHTML=""; dots.innerHTML="";
-    for(var rep3=0; rep3<3; rep3++) CHARS.forEach(function(c,i){ g.appendChild(carCard(c,i)); });
-    CHARS.forEach(function(){ dots.appendChild(document.createElement('i')); });
-    carMark(carIdx);
+    var g=$('selGrid'), dots=$('carDots'); g.innerHTML=""; dots.innerHTML="";
+    CHARS.forEach(function(c){
+      var card=document.createElement('div'); card.className="car-slide";
+      card.style.setProperty('--c', c.accent);
+      var nm=document.createElement('div'); nm.className="car-name"; nm.innerHTML=c.ruby;
+      var ds=document.createElement('div'); ds.className="car-desc"; ds.innerHTML=c.desc||c.tag;
+      var bx=document.createElement('div'); bx.className="car-img";
+      var img=document.createElement('img'); img.src=c.img; img.alt=c.name; img.draggable=false;
+      bx.appendChild(img);
+      card.appendChild(nm); card.appendChild(ds); card.appendChild(bx);
+      g.appendChild(card);
+      dots.appendChild(document.createElement('i'));
+    });
+    carIdx=-1; carLayout();
+  }
+  // carP = いま まんなかに見えている位置（1.5 なら 2人目と3人目の あいだ）。どこまでも ふやせる。
+  function carLayout(){
+    var g=$('selGrid'), n=carN(), sl=g.children; if(!sl.length) return;
+    var w=sl[0].offsetWidth; if(w) carStepPx=w+14;
+    for(var i=0;i<n;i++){
+      var off=i-carP; off-=n*Math.round(off/n);     // いちばん近い回り方で −n/2〜n/2 に
+      var a=Math.min(1, Math.abs(off));
+      sl[i].style.transform="translateX("+(off*carStepPx).toFixed(1)+"px) scale("+(1-0.06*a).toFixed(3)+")";
+      sl[i].style.opacity=(1-0.45*a).toFixed(3);
+      sl[i].style.visibility=Math.abs(off)>1.7 ? "hidden" : "visible";
+    }
+    var idx=carMod(Math.round(carP));
+    if(idx!==carIdx) carMark(idx);
   }
   function carMark(i){
     carIdx=i;
     var sl=$('selGrid').children, dt=$('carDots').children, k;
-    for(k=0;k<sl.length;k++) sl[k].classList.toggle('on', +sl[k].dataset.real===carIdx);
+    for(k=0;k<sl.length;k++) sl[k].classList.toggle('on', k===carIdx);
     for(k=0;k<dt.length;k++) dt[k].classList.toggle('on', k===carIdx);
     var c=CHARS[carIdx];
     $('carOk').innerHTML=c.ruby+" に する！";
     $('carOk').style.setProperty('--c', c.accent);
   }
-  function carPos(d){
-    var g=$('selGrid'), el=g.children[d];
-    return el.offsetLeft - (g.clientWidth-el.offsetWidth)/2;
+  function carStop(){ if(carRaf){ cancelAnimationFrame(carRaf); carRaf=null; } }
+  function carTo(target){
+    carStop(); carTarget=target;
+    var from=carP, t0=performance.now(), dur=Math.min(420, 220+120*Math.abs(target-from));
+    (function tick(now){
+      var k=Math.min(1, ((now||performance.now())-t0)/dur), e=1-Math.pow(1-k,3);
+      carP=from+(target-from)*e; carLayout();
+      if(k<1) carRaf=requestAnimationFrame(tick);
+      else{ carRaf=null; carP=carTarget=carMod(target); carLayout(); }
+    })(t0);
   }
-  function carNearest(){
-    var g=$('selGrid'), best=0, bd=1e9;
-    for(var k=0;k<g.children.length;k++){ var dd=Math.abs(carPos(k)-g.scrollLeft); if(dd<bd){bd=dd; best=k;} }
-    return best;
-  }
-  function carGo(d, smooth){
-    var g=$('selGrid');
-    d=Math.max(0, Math.min(g.children.length-1, d));
-    if(smooth && g.scrollTo) g.scrollTo({left:carPos(d), behavior:'smooth'});
-    else g.scrollLeft=carPos(d);
-    carMark(carReal(d));
-  }
-  // コピーの上で止まっていたら、ほんものへ とびうつる
-  var carTouching=false;
-  function carSettle(){
-    var g=$('selGrid'), n=carN(); if(g.classList.contains('drag') || carTouching) return;
-    var d=carNearest();
-    // ずれている分は そのままにして 動かすので、見た目は 変わらない
-    if(d<n || d>=2*n) g.scrollLeft += carPos(n+carReal(d)) - carPos(d);
-  }
-  function carStep(dir){
-    carSettle();
-    carGo(carNearest()+dir, true);
-  }
+  function carStep(dir){ carTo((carRaf ? carTarget : Math.round(carP))+dir); }
   // えらび画面を ひらいたとき：いまの相棒のカードから はじめる
   function carOpen(){
     var i=0; for(var k=0;k<CHARS.length;k++){ if(CHARS[k].id===save.charId) i=k; }
-    carGo(carN()+i, false);
+    carStop(); carP=carTarget=i; carIdx=-1; carLayout();
   }
   (function(){
-    var g=$('selGrid'), downX=null, startLeft=0, moved=false;
-    g.addEventListener('scroll',function(){
-      if(!g.classList.contains('drag') || moved) carMark(carReal(carNearest()));
-      clearTimeout(carJumpT); carJumpT=setTimeout(carSettle, 120);
-    });
-    g.addEventListener('scrollend', carSettle);
-    g.addEventListener('touchstart',function(){ carTouching=true; }, {passive:true});
-    var touchDone=function(){ carTouching=false; clearTimeout(carJumpT); carJumpT=setTimeout(carSettle, 120); };
-    g.addEventListener('touchend', touchDone, {passive:true});
-    g.addEventListener('touchcancel', touchDone, {passive:true});
+    var g=$('selGrid'), drag=null, wheelT=null;
     $('carPrev').addEventListener('click',function(){ carStep(-1); });
     $('carNext').addEventListener('click',function(){ carStep(1); });
     var carPicking=false;
@@ -1962,22 +1966,43 @@
       if(e.key==="ArrowLeft") carStep(-1);
       if(e.key==="ArrowRight") carStep(1);
     });
-    // マウスでも つかんで スライドできるように（指のときは ブラウザにまかせる）
-    g.addEventListener('mousedown',function(e){ carSettle(); downX=e.clientX; startLeft=g.scrollLeft; moved=false; });
-    window.addEventListener('mousemove',function(e){
-      if(downX===null) return;
-      if(Math.abs(e.clientX-downX)>4){ moved=true; g.classList.add('drag'); }
-      if(moved) g.scrollLeft=startLeft-(e.clientX-downX);
+    // 指でも マウスでも、つかんで 動かす
+    g.addEventListener('pointerdown',function(e){
+      if(e.pointerType==='mouse' && e.button!==0) return;
+      carStop();
+      drag={id:e.pointerId, x:e.clientX, p:carP, lastX:e.clientX, lastT:e.timeStamp, v:0, moved:false};
     });
-    window.addEventListener('mouseup',function(e){
-      if(downX===null) return;
-      var dx=e.clientX-downX, was=moved, from=carIdx; downX=null; moved=false;
-      if(!was) return;
-      var d=carNearest();
-      if(carReal(d)===from && Math.abs(dx)>40) d=d+(dx<0?1:-1);
-      carGo(d, true);
-      setTimeout(function(){ g.classList.remove('drag'); carSettle(); }, 450);
+    g.addEventListener('pointermove',function(e){
+      if(!drag || e.pointerId!==drag.id) return;
+      var dx=e.clientX-drag.x;
+      if(!drag.moved && Math.abs(dx)>6){
+        drag.moved=true; g.classList.add('drag');
+        try{ g.setPointerCapture(drag.id); }catch(err){}
+      }
+      if(!drag.moved) return;
+      carP=drag.p-dx/carStepPx;
+      var dt=e.timeStamp-drag.lastT;
+      if(dt>0){ drag.v=0.6*drag.v+0.4*(-(e.clientX-drag.lastX)/carStepPx/dt); drag.lastX=e.clientX; drag.lastT=e.timeStamp; }
+      carLayout();
     });
+    var endDrag=function(e){
+      if(!drag || e.pointerId!==drag.id) return;
+      var d=drag; drag=null; g.classList.remove('drag');
+      if(!d.moved){ carTo(Math.round(carP)); return; }
+      // はなしたときの いきおいで、となりまで 行くかを 決める
+      var push=Math.max(-0.6, Math.min(0.6, d.v*240));
+      carTo(Math.round(carP+push));
+    };
+    g.addEventListener('pointerup', endDrag);
+    g.addEventListener('pointercancel', endDrag);
+    // パソコンの よこスクロール（トラックパッド）
+    g.addEventListener('wheel',function(e){
+      if(Math.abs(e.deltaX)<=Math.abs(e.deltaY)) return;
+      e.preventDefault(); carStop();
+      carP+=e.deltaX/carStepPx; carLayout();
+      clearTimeout(wheelT); wheelT=setTimeout(function(){ carTo(Math.round(carP)); }, 110);
+    }, {passive:false});
+    window.addEventListener('resize', carLayout);
   })();
   function selectChar(id){
     var c=CHARS.filter(function(x){return x.id===id;})[0];
